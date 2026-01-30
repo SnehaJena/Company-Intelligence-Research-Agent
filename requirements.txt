@@ -1,0 +1,7 @@
+streamlit>=1.25.0
+wikipedia
+google-generativeai
+matplotlib
+PyPDF2
+reportlab
+yfinance

@@ -1,257 +1,386 @@
 import streamlit as st
 import wikipedia
-import google.generativeai as genai
-import os
 import matplotlib.pyplot as plt
-import re
 
-from utils.pdf_utils import generate_resume_pdf
 from utils.job_agent import get_job_roles
-from utils.finance_agent import get_financial_data
+from utils.finance_agent import get_financial_data, get_trend
 from utils.news_agent import get_company_news
-from utils.resume_agent import (
-    extract_resume_text,
-    extract_name_from_resume,
-    analyze_skill_gap,
-    generate_company_specific_resume
-)
 
 # ---------------- PAGE CONFIG ----------------
-st.set_page_config(
-    page_title="Company Intelligence Research Agent",
-    page_icon="💬",
-    layout="wide"
-)
+st.set_page_config(page_title="CIRA", page_icon="🏢", layout="wide")
 
-# ---------------- UI DESIGN ----------------
+# ---------------- SESSION ----------------
+if "page" not in st.session_state:
+    st.session_state.page = "home"
+
+if "selected_company" not in st.session_state:
+    st.session_state.selected_company = None
+
+# ---------------- CARDS / THEME ----------------
 st.markdown("""
 <style>
-.stApp {
-    background: linear-gradient(135deg, #f5f7fb, #eef2ff);
-}
-.app-title {
-    font-size: 42px;
-    font-weight: 700;
-    color: #1f2937;
-}
-.app-subtitle {
-    font-size: 16px;
-    color: #6b7280;
-    margin-bottom: 25px;
-}
-.card {
-    background: white;
-    padding: 24px;
-    border-radius: 18px;
-    box-shadow: 0 10px 30px rgba(0,0,0,0.06);
-    margin-bottom: 25px;
-}
-input[type="text"], textarea {
-    border-radius: 14px !important;
-}
-button {
-    border-radius: 14px !important;
-    font-weight: 600 !important;
-}
+    .stApp {
+        background: linear-gradient(135deg, #f6f8fc 0%, #eef4ff 100%);
+        color: #10253d;
+    }
+
+    .block-container {
+        padding-top: 2rem;
+        padding-bottom: 2rem;
+    }
+
+    section[data-testid="stSidebar"] {
+        background: linear-gradient(180deg, #0f172a 0%, #111827 100%);
+        color: white;
+    }
+
+    [data-testid="stSidebarNav"] {
+        padding-top: 1rem;
+    }
+
+    .card {
+        background: rgba(255,255,255,0.94);
+        padding: 1.2rem 1.3rem;
+        border-radius: 18px;
+        box-shadow: 0 10px 30px rgba(15, 23, 42, 0.08);
+        border: 1px solid rgba(148, 163, 184, 0.2);
+        margin-bottom: 1.25rem;
+    }
+
+    .metric-card {
+        background: linear-gradient(135deg, #dbeafe 0%, #eff6ff 100%);
+        border-radius: 18px;
+        padding: 1rem 1.1rem;
+        border: 1px solid #bfdbfe;
+        box-shadow: 0 8px 20px rgba(59,130,246,0.08);
+    }
+
+    .top-badge {
+        display: inline-block;
+        padding: 0.35rem 0.7rem;
+        border-radius: 999px;
+        background: #dbeafe;
+        color: #1d4ed8;
+        font-size: 0.73rem;
+        font-weight: 700;
+        letter-spacing: 0.04em;
+        text-transform: uppercase;
+        margin-bottom: 0.8rem;
+    }
+
+    .overview-box {
+        background: linear-gradient(135deg, #f8fafc 0%, #eef2ff 100%);
+        border-left: 5px solid #4f46e5;
+        padding: 1rem 1.1rem;
+        border-radius: 12px;
+        color: #1f2937;
+        line-height: 1.7;
+    }
+
+    .stButton > button {
+        border-radius: 10px;
+        padding: 0.55rem 1rem;
+        font-weight: 600;
+        background: linear-gradient(135deg, #2563eb, #4f46e5);
+        color: white;
+        border: none;
+    }
+
+    .stButton > button:hover {
+        background: linear-gradient(135deg, #1d4ed8, #4338ca);
+        color: white;
+    }
 </style>
 """, unsafe_allow_html=True)
 
-# ---------------- GEMINI CONFIG ----------------
-genai.configure(api_key=os.getenv("GEMINI_API_KEY"))
+# ---------------- SIDEBAR ----------------
+def render_sidebar():
+    st.sidebar.title("CIRA")
+    st.sidebar.caption("Company Insights & Resume Assistant")
+    st.sidebar.markdown("---")
+    st.sidebar.markdown("### Navigation")
+    st.sidebar.markdown("- Search companies")
+    st.sidebar.markdown("- Overview snapshot")
+    st.sidebar.markdown("- Jobs, finance, and news")
+    st.sidebar.markdown("---")
+    st.sidebar.markdown("### Status")
+    st.sidebar.success("Dashboard ready")
 
-available_models = [
-    m.name for m in genai.list_models()
-    if "generateContent" in m.supported_generation_methods
-]
-model = genai.GenerativeModel(available_models[0])
-
-# ---------------- SESSION STATE ----------------
-if "messages" not in st.session_state:
-    st.session_state.messages = []
-
-if "company_name" not in st.session_state:
-    st.session_state.company_name = None
-
-if "company_introduced" not in st.session_state:
-    st.session_state.company_introduced = False
-
-# ---------------- HEADER ----------------
-st.markdown("<div class='app-title'>💬 Company Intelligence Research Agent</div>", unsafe_allow_html=True)
-st.markdown(
-    "<div class='app-subtitle'>Agentic AI system for company research, job analysis, and resume optimization</div>",
-    unsafe_allow_html=True
-)
+# render the sidebar
+render_sidebar()
 
 # ======================================================
-# 🤖 AI COMPANY CHATBOT
+# 🔐 LOGIN PAGE
 # ======================================================
+def login_page():
+    st.markdown("""
+    <style>
 
-st.markdown("<div class='card'>", unsafe_allow_html=True)
-st.subheader("🤖 AI Company Chatbot")
+    .stApp {
+        background: linear-gradient(135deg, #232526, #414345);
+    }
 
-col1, col2 = st.columns([6, 1])
-with col1:
-    user_input = st.text_input(
-        "Ask like: Explain details about TCS / Show jobs / Finance status",
-        label_visibility="collapsed"
-    )
-with col2:
-    send_clicked = st.button("🚀 Send")
+    /* CENTER CARD */
+    .login-card {
+        width: 350px;
+        margin: 120px auto;
+        background: #a8c686;
+        border-radius: 10px;
+        padding: 25px;
+        text-align: center;
+        box-shadow: 0 10px 25px rgba(0,0,0,0.3);
+    }
 
-st.markdown("</div>", unsafe_allow_html=True)
+    /* TOP STRIP */
+    .top-strip {
+        background: #8fae6f;
+        height: 40px;
+        border-radius: 10px 10px 0 0;
+        margin: -25px -25px 20px -25px;
+    }
 
-# Show chat messages
-for msg in st.session_state.messages:
-    with st.chat_message(msg["role"]):
-        st.markdown(msg["content"])
+    /* TITLE */
+    .welcome {
+        font-size: 16px;
+        margin-bottom: 10px;
+        color: white;
+    }
 
-def extract_company(text):
-    match = re.search(r"(?:about|analyze|explain)\s+([A-Za-z &]+)", text, re.I)
-    return match.group(1).strip() if match else None
+    /* PROFILE ICON */
+    .profile {
+        width: 70px;
+        height: 70px;
+        border-radius: 50%;
+        background: rgba(0,0,0,0.2);
+        margin: auto;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        font-size: 28px;
+        color: white;
+        margin-bottom: 15px;
+    }
 
-# ---------------- CHAT LOGIC ----------------
-if send_clicked and user_input:
+    /* INPUT */
+    .stTextInput input {
+        background: #eaeaea !important;
+        border-radius: 5px !important;
+        border: none !important;
+        padding: 10px !important;
+    }
 
-    st.session_state.messages.append({"role": "user", "content": user_input})
+    /* CHECKBOX TEXT WHITE */
+    .stCheckbox label {
+        color: white !important;
+    }
 
-    if not st.session_state.company_name:
-        detected = extract_company(user_input)
-        if detected:
-            st.session_state.company_name = detected
+    /* BUTTON */
+    .stButton button {
+        background: #8fae6f;
+        color: white;
+        width: 100%;
+        border-radius: 5px;
+        font-weight: bold;
+    }
 
-    company = st.session_state.company_name
+    .stButton button:hover {
+        background: #7a995f;
+    }
 
-    if not company:
-        st.session_state.messages.append(
-            {"role": "assistant", "content": "Please mention the company name (e.g., Explain details about TCS)."}
-        )
-        st.rerun()
+    /* FOOTER */
+    .footer {
+        margin-top: 15px;
+        font-size: 13px;
+        color: white;
+    }
+
+    </style>
+    """, unsafe_allow_html=True)
+
+    # CARD START
+    st.markdown("<div class='login-card'>", unsafe_allow_html=True)
+
+    st.markdown("<div class='top-strip'></div>", unsafe_allow_html=True)
+
+    # ✅ Welcome ABOVE profile
+    st.markdown("<div class='welcome'>Welcome to this platform 🚀</div>", unsafe_allow_html=True)
+
+    # PROFILE
+    st.markdown("<div class='profile'>👤</div>", unsafe_allow_html=True)
+
+    # INPUTS
+    username = st.text_input("Username")
+    password = st.text_input("Password", type="password")
+
+    # OPTIONS
+    col1, col2 = st.columns([2,2])
+
+    with col1:
+        remember = st.checkbox("Remember Me")
+
+    with col2:
+        st.markdown("<p style='font-size:12px; text-align:right; color:white;'>Forgot?</p>", unsafe_allow_html=True)
+
+    st.write("")
+
+    # BUTTON
+    if st.button("Sign In"):
+        if username and password:
+            st.session_state.page = "home"
+            st.rerun()
+        else:
+            st.warning("Enter username & password")
+
+    # FOOTER
+    st.markdown("<div class='footer'>Don’t have an account? Sign Up</div>", unsafe_allow_html=True)
+
+    st.markdown("</div>", unsafe_allow_html=True)
+# ======================================================
+# 🔍 SEARCH PAGE
+# ======================================================
+def home_page():
+    st.markdown("<div class='top-badge'>Dashboard</div>", unsafe_allow_html=True)
+    st.title("CIRA Overview")
+    st.caption("Discover company context, role trends, financial direction, and the latest coverage in one place.")
+
+    overview_cols = st.columns(3)
+    with overview_cols[0]:
+        st.markdown("<div class='metric-card'><h4>Search</h4><p>Company lookup and overview summary</p></div>", unsafe_allow_html=True)
+    with overview_cols[1]:
+        st.markdown("<div class='metric-card'><h4>Jobs</h4><p>Role trends and hiring signals</p></div>", unsafe_allow_html=True)
+    with overview_cols[2]:
+        st.markdown("<div class='metric-card'><h4>News</h4><p>Fresh updates and market movement</p></div>", unsafe_allow_html=True)
+
+    st.markdown("<div class='card'>", unsafe_allow_html=True)
+    query = st.text_input("Search company", placeholder="Try Google, Microsoft, Infosys, Tesla...")
+
+    if st.button("Analyze Company"):
+        if query:
+            st.session_state.selected_company = query.strip()
+            st.session_state.page = "analysis"
+            st.rerun()
+        else:
+            st.warning("Enter a company name")
+    st.markdown("</div>", unsafe_allow_html=True)
+
+    st.markdown("<div class='card'>", unsafe_allow_html=True)
+    st.subheader("Overview")
+    st.markdown("""
+    - Search any public company and see a quick business summary.
+    - Review hiring trends and relevant job roles.
+    - Check whether the stock trajectory is rising or falling.
+    - Scan current news for the latest updates and context.
+    """)
+    st.markdown("</div>", unsafe_allow_html=True)
+
+# ======================================================
+# 📄 FIXED OVERVIEW FUNCTION (100% WORKING)
+# ======================================================
+def get_company_overview(company):
+    if not company or not str(company).strip():
+        return "Overview not available"
 
     wikipedia.set_lang("en")
 
     try:
-        search = wikipedia.search(company)
-        summary = wikipedia.page(search[0], auto_suggest=False).summary if search else ""
-    except:
-        summary = ""
+        candidate = str(company).strip()
+        try:
+            page = wikipedia.page(candidate, auto_suggest=True)
+            summary = page.summary.strip()
+            return summary[:1200] if summary else "Overview not available"
+        except wikipedia.exceptions.DisambiguationError as e:
+            if not e.options:
+                return "Overview not available"
+            page = wikipedia.page(e.options[0], auto_suggest=False)
+            summary = page.summary.strip()
+            return summary[:1200] if summary else "Overview not available"
+        except wikipedia.exceptions.PageError:
+            results = wikipedia.search(candidate)
+            if results:
+                page = wikipedia.page(results[0], auto_suggest=False)
+                summary = page.summary.strip()
+                return summary[:1200] if summary else "Overview not available"
+            return "Overview not available"
+    except Exception:
+        return "Overview not available"
 
-    # FIRST MESSAGE → FULL REPORT
-    if not st.session_state.company_introduced:
+# ======================================================
+# 📊 ANALYSIS PAGE
+# ======================================================
+def analysis_page():
+    company = st.session_state.selected_company
 
-        prompt = f"""
-Give a complete company intelligence report.
+    col1, col2 = st.columns(2)
 
-Company: {company}
+    with col1:
+        if st.button("⬅ Back"):
+            st.session_state.page = "home"
+            st.rerun()
 
-Include:
-1. Company overview
-2. Job roles & hiring trends
-3. Financial condition
-4. Recent news
-5. Career advice for students
-"""
-        response = model.generate_content(prompt).text
+    with col2:
+        if st.button("🔍 Search Again"):
+            st.session_state.page = "home"
+            st.rerun()
 
-        st.session_state.messages.append({"role": "assistant", "content": response})
-        st.session_state.messages.append({"role": "assistant", "content": get_job_roles(company)})
-        st.session_state.messages.append({"role": "assistant", "content": get_company_news(company)})
+    st.markdown("<div class='top-badge'>Analysis</div>", unsafe_allow_html=True)
+    st.title(f"🏢 {company}")
 
-        data = get_financial_data("TCS.NS")
+    overview = get_company_overview(company)
+    jobs = get_job_roles(company)
+    data = get_financial_data(company)
+    news = get_company_news(company)
+
+    # ---------- OVERVIEW ----------
+    st.markdown("<div class='card'>", unsafe_allow_html=True)
+    st.subheader("📄 Company Overview")
+    st.markdown(f"<div class='overview-box'>{overview}</div>", unsafe_allow_html=True)
+    st.markdown("</div>", unsafe_allow_html=True)
+
+    col_jobs, col_finance = st.columns([1, 1])
+
+    with col_jobs:
+        st.markdown("<div class='card'>", unsafe_allow_html=True)
+        st.subheader("💼 Job Opportunities")
+        for job in jobs:
+            st.markdown(f"- {job}")
+        st.markdown("</div>", unsafe_allow_html=True)
+
+    with col_finance:
+        st.markdown("<div class='card'>", unsafe_allow_html=True)
+        st.subheader("📊 Financial Trend")
+
         if not data.empty:
-            fig, ax = plt.subplots()
-            ax.plot(data.index, data["Close"])
-            ax.set_title(f"{company} Financial Growth (5 Years)")
-            ax.set_xlabel("Year")
-            ax.set_ylabel("Stock Price")
-            st.pyplot(fig)
+            trend = get_trend(data)
+            if "Increasing" in trend:
+                st.success(f"📈 {trend}")
+            else:
+                st.error(f"📉 {trend}")
 
-        st.session_state.company_introduced = True
-        st.rerun()
+            fig, ax = plt.subplots(figsize=(5, 2.8))
+            ax.plot(data.index, data["Close"], color="#2563eb", linewidth=2)
+            ax.set_title("5-Year Growth", fontsize=10)
+            ax.tick_params(axis='both', labelsize=8)
+            fig.tight_layout()
+            st.pyplot(fig, use_container_width=True)
+        else:
+            st.warning("No financial data available")
 
-    # FOLLOW-UP QUESTIONS
-    else:
-        followup_prompt = f"""
-Company: {company}
-Explain in more detail:
-{user_input}
-"""
-        response = model.generate_content(followup_prompt).text
-        st.session_state.messages.append({"role": "assistant", "content": response})
-        st.rerun()
-
-# ======================================================
-# 🎯 JOB ROLE → RESUME OPTIMIZATION + PDF DOWNLOAD
-# ======================================================
-
-if st.session_state.company_introduced:
+        st.markdown("</div>", unsafe_allow_html=True)
 
     st.markdown("<div class='card'>", unsafe_allow_html=True)
-    st.subheader("🎯 Apply for a Job Role")
-
-    selected_role = st.selectbox(
-        "Select a job role",
-        ["Software Engineer", "Data Analyst", "Product Manager", "Intern / Fresher"]
-    )
-
-    uploaded_resume = st.file_uploader("Upload your resume (PDF)", type=["pdf"])
-    profile_photo = st.file_uploader("Upload profile photo (optional)", type=["jpg", "png"])
-
-    if st.button("Analyze Skill Gap & Generate Resume"):
-
-        if uploaded_resume:
-
-            with st.spinner("Analyzing resume and generating optimized version..."):
-
-                resume_text = extract_resume_text(uploaded_resume)
-
-                # -------- NAME EXTRACTION --------
-                detected_name = extract_name_from_resume(resume_text)
-                candidate_name = st.text_input(
-                    "Detected Name (edit if needed)",
-                    value=detected_name
-                )
-
-                # -------- SKILL GAP --------
-                skill_gap = analyze_skill_gap(
-                    resume_text,
-                    selected_role,
-                    st.session_state.company_name,
-                    model
-                )
-
-                st.subheader("📊 Skill Gap Analysis")
-                st.markdown(skill_gap)
-
-                if "quota" not in skill_gap.lower():
-
-                    # -------- RESUME GENERATION --------
-                    new_resume = generate_company_specific_resume(
-                        resume_text,
-                        selected_role,
-                        st.session_state.company_name,
-                        model
-                    )
-
-                    st.subheader("📝 ATS-Optimized Resume")
-                    st.text_area("Generated Resume", new_resume, height=400)
-
-                    # -------- PDF DOWNLOAD --------
-                    pdf_buffer = generate_resume_pdf(
-                        resume_text=new_resume,
-                        name=candidate_name,
-                        profile_image=profile_photo
-                    )
-
-                    st.download_button(
-                        "📄 Download Resume as PDF",
-                        pdf_buffer,
-                        file_name=f"{candidate_name}_{selected_role}_Resume.pdf",
-                        mime="application/pdf"
-                    )
-                else:
-                    st.info("Resume generation skipped due to API quota limit.")
-
-        else:
-            st.warning("Please upload your resume.")
-
+    st.subheader("📰 Recent News")
+    for n in news:
+        st.markdown(f"• {n}")
     st.markdown("</div>", unsafe_allow_html=True)
+
+# ======================================================
+# 🔁 ROUTER
+# ======================================================
+if st.session_state.page == "login":
+    login_page()
+
+elif st.session_state.page == "home":
+    home_page()
+
+elif st.session_state.page == "analysis":
+    analysis_page()
